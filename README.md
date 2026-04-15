@@ -211,7 +211,7 @@ nano node/.env
    DESEARCH_API_TOKEN=your_desearch_token_here
    ```
 
-#### Macrocosmos Gravity API Token Setup (Miners Only)
+#### Macrocosmos Gravity API Token Setup (Miners Only — default backend)
 
 1. Go to [macrocosmos.ai](https://macrocosmos.ai) and login
 2. Navigate to Account Settings → API Keys at [app.macrocosmos.ai/account?tab=api-keys](https://app.macrocosmos.ai/account?tab=api-keys)
@@ -221,6 +221,72 @@ nano node/.env
    GRAVITY_API_TOKEN=your_gravity_token_here
    GRAVITY_TWEET_LIMIT=100
    ```
+
+#### data-api-service Setup (Miners Only — optional alternative backend)
+
+Miners can fetch X/Twitter tweets through a `data-api-service` instance instead of Gravity by setting `USE_DATA_API_SERVICE=1`.
+
+**How it works:**
+
+1. The miner sends a `POST /v1/data/query` request to your `data-api-service` instance.
+2. A translation layer inside subnet-111 converts the response into the existing subnet-111 validator-facing tweet format — the validator protocol is unchanged.
+
+**Required env vars (add to `node/.env`):**
+
+```bash
+USE_DATA_API_SERVICE=1
+DATA_API_SERVICE_BASE_URL=http://127.0.0.1:8080   # URL of your data-api-service
+GRAVITY_TWEET_LIMIT=100                            # tweet count (shared with Gravity path)
+```
+
+**Optional env vars:**
+
+```bash
+DATA_API_SERVICE_TIMEOUT_SECONDS=120   # HTTP abort timeout (default: 120)
+DATA_API_SERVICE_API_KEY=your_key      # Bearer token for Authorization header
+```
+
+**Request sent to data-api-service (`POST /v1/data/query`):**
+
+```json
+{
+  "source": "x_posts",
+  "keyword": "bitcoin",
+  "count": 100,
+  "timeout": 120,
+  "sort_by": "created_at",
+  "sort_order": "desc",
+  "live_scrape": true,
+  "indexed_search": false,
+  "filters": {},
+  "options": { "cache_bypass": true }
+}
+```
+
+**Validator-facing response shape — unchanged:**
+
+```json
+[
+  {
+    "tweetId": "...",
+    "username": "...",
+    "text": "...",
+    "createdAt": "...",
+    "tweetUrl": "...",
+    "hashtags": [],
+    "userId": "...",
+    "displayName": "...",
+    "followersCount": 0,
+    "followingCount": 0,
+    "verified": false,
+    "userDescription": "..."
+  }
+]
+```
+
+The compatibility translation layer (`node/services/data-api-service/response-mapper.js`) is the single source of truth that maps every `data-api-service` response field to the exact subnet-111 validator-facing field. Validators require no changes.
+
+**Fallback:** Remove or unset `USE_DATA_API_SERVICE` to revert to Gravity.
 
 #### Platform Token Setup
 If you are a validator, please contact the subnet team and get your `PLATFORM_TOKEN`. This token will be used in the future features including the platform integration.

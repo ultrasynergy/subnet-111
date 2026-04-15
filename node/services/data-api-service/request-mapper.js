@@ -57,7 +57,7 @@ const mapXTweetsRequest = ({ keyword, count, timeout, filters = {}, options = {}
     sort_by: 'created_at',
     sort_order: 'desc',
     live_scrape: true,
-    indexed_search: false,
+    indexed_search: true,
     filters: mappedFilters,
     options: {
       cache_bypass: true,

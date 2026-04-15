@@ -3,6 +3,9 @@ import logger from '#modules/logger/index.js';
 import config from '#config';
 import retryable from '#modules/retryable/index.js';
 import retryFetch from '#modules/retry-fetch/index.js';
+import dataApiClient from '#services/data-api-service/client.js';
+import dataApiRequestMapper from '#services/data-api-service/request-mapper.js';
+import dataApiResponseMapper from '#services/data-api-service/response-mapper.js';
 
 // Mock dependencies
 jest.mock('#modules/logger/index.js', () => ({
@@ -14,6 +17,31 @@ jest.mock('#modules/logger/index.js', () => ({
 jest.mock('#config');
 jest.mock('#modules/retryable/index.js');
 jest.mock('#modules/retry-fetch/index.js');
+jest.mock('#services/data-api-service/client.js', () => ({
+  query: jest.fn(),
+}));
+jest.mock('#services/data-api-service/request-mapper.js', () => ({
+  mapXTweetsRequest: jest.fn(),
+}));
+jest.mock('#services/data-api-service/response-mapper.js', () => ({
+  mapXTweetsResponse: jest.fn(),
+}));
+
+// Sample tweet in subnet-111 validator-facing format
+const validSubnet111Tweet = {
+  tweetId: '123',
+  username: 'testuser',
+  text: 'Test tweet content',
+  createdAt: '2024-01-01T00:00:00Z',
+  tweetUrl: 'https://x.com/testuser/status/123',
+  hashtags: ['#bitcoin'],
+  userId: '456',
+  displayName: 'Test User',
+  followersCount: 1000,
+  followingCount: 500,
+  verified: true,
+  userDescription: 'Test description',
+};
 
 describe('X-Tweets Fetch', () => {
   beforeEach(() => {
@@ -27,15 +55,27 @@ describe('X-Tweets Fetch', () => {
       }
     };
 
-    // Mock environment variables
+    // Mock environment variables (Gravity path defaults)
     process.env.GRAVITY_API_TOKEN = 'test-token';
     process.env.GRAVITY_TWEET_LIMIT = '10';
+
+    // Ensure data-api-service flag is off by default
+    delete process.env.USE_DATA_API_SERVICE;
+    delete process.env.DATA_API_SERVICE_BASE_URL;
+    delete process.env.DATA_API_SERVICE_TIMEOUT_SECONDS;
   });
 
   afterEach(() => {
     delete process.env.GRAVITY_API_TOKEN;
     delete process.env.GRAVITY_TWEET_LIMIT;
+    delete process.env.USE_DATA_API_SERVICE;
+    delete process.env.DATA_API_SERVICE_BASE_URL;
+    delete process.env.DATA_API_SERVICE_TIMEOUT_SECONDS;
   });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Gravity API path (existing behaviour — all original tests preserved)
+  // ─────────────────────────────────────────────────────────────────────────────
 
   describe('parseGravityResponse (tested indirectly)', () => {
     test('should parse valid tweet data correctly', async () => {
@@ -68,22 +108,7 @@ describe('X-Tweets Fetch', () => {
 
       const result = await fetchTweets({ keyword: 'bitcoin' });
 
-      expect(result).toEqual([
-        {
-          tweetId: '123',
-          username: 'testuser',
-          text: 'Test tweet content',
-          createdAt: '2024-01-01T00:00:00Z',
-          tweetUrl: 'https://x.com/testuser/status/123',
-          hashtags: ['#bitcoin'],
-          userId: '456',
-          displayName: 'Test User',
-          followersCount: 1000,
-          followingCount: 500,
-          verified: true,
-          userDescription: 'Test description'
-        }
-      ]);
+      expect(result).toEqual([validSubnet111Tweet]);
     });
 
     test('should filter out tweets with missing required fields', async () => {
@@ -162,7 +187,7 @@ describe('X-Tweets Fetch', () => {
     });
   });
 
-  describe('fetchTweets', () => {
+  describe('fetchTweets (Gravity path)', () => {
     test('should fetch tweets successfully', async () => {
       const mockResponse = {
         ok: true,
@@ -487,6 +512,261 @@ describe('X-Tweets Fetch', () => {
       expect(result[0].followersCount).toBe(0);
       expect(result[0].followingCount).toBe(0);
       expect(result[0].verified).toBe(false);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // data-api-service path (USE_DATA_API_SERVICE=1)
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  describe('fetchTweets (data-api-service path)', () => {
+    const sampleRequestPayload = {
+      source: 'x_posts',
+      keyword: 'bitcoin',
+      count: 10,
+      timeout: 120,
+    };
+
+    const sampleDataQueryResponse = {
+      success: true,
+      timed_out: false,
+      data: [],
+    };
+
+    beforeEach(() => {
+      process.env.USE_DATA_API_SERVICE = '1';
+      process.env.DATA_API_SERVICE_BASE_URL = 'http://127.0.0.1:8080';
+      process.env.DATA_API_SERVICE_TWEET_LIMIT = '9999999';
+      delete process.env.GRAVITY_TWEET_LIMIT;
+
+      dataApiRequestMapper.mapXTweetsRequest.mockReturnValue(sampleRequestPayload);
+      dataApiClient.query.mockResolvedValue(sampleDataQueryResponse);
+      dataApiResponseMapper.mapXTweetsResponse.mockReturnValue([]);
+    });
+
+    afterEach(() => {
+      delete process.env.DATA_API_SERVICE_TWEET_LIMIT;
+    });
+
+    test('routes to data-api-service when USE_DATA_API_SERVICE=1', async () => {
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiClient.query).toHaveBeenCalled();
+      expect(retryFetch).not.toHaveBeenCalled();
+    });
+
+    test('routes to data-api-service when USE_DATA_API_SERVICE=true', async () => {
+      process.env.USE_DATA_API_SERVICE = 'true';
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiClient.query).toHaveBeenCalled();
+      expect(retryFetch).not.toHaveBeenCalled();
+    });
+
+    test('routes to Gravity when USE_DATA_API_SERVICE is absent', async () => {
+      delete process.env.USE_DATA_API_SERVICE;
+      process.env.GRAVITY_API_TOKEN = 'test-token';
+      process.env.GRAVITY_TWEET_LIMIT = '10';
+
+      const mockResponse = {
+        ok: true,
+        json: jest.fn().mockResolvedValue({ status: 'success', data: [] }),
+      };
+      retryFetch.mockResolvedValue(mockResponse);
+      retryable.mockImplementation((f) => f());
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(retryFetch).toHaveBeenCalled();
+      expect(dataApiClient.query).not.toHaveBeenCalled();
+    });
+
+    test('routes to Gravity when USE_DATA_API_SERVICE has unexpected value', async () => {
+      process.env.USE_DATA_API_SERVICE = 'yes';
+      process.env.GRAVITY_API_TOKEN = 'test-token';
+      process.env.GRAVITY_TWEET_LIMIT = '10';
+
+      const mockResponse = {
+        ok: true,
+        json: jest.fn().mockResolvedValue({ status: 'success', data: [] }),
+      };
+      retryFetch.mockResolvedValue(mockResponse);
+      retryable.mockImplementation((f) => f());
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(retryFetch).toHaveBeenCalled();
+      expect(dataApiClient.query).not.toHaveBeenCalled();
+    });
+
+    test('calls mapXTweetsRequest with keyword, count, and timeout', async () => {
+      process.env.DATA_API_SERVICE_TWEET_LIMIT = '10';
+      process.env.DATA_API_SERVICE_TIMEOUT_SECONDS = '60';
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiRequestMapper.mapXTweetsRequest).toHaveBeenCalledWith({
+        keyword: 'bitcoin',
+        count: 10,
+        timeout: 60,
+      });
+    });
+
+    test('uses default timeout of 120 when DATA_API_SERVICE_TIMEOUT_SECONDS not set', async () => {
+      delete process.env.DATA_API_SERVICE_TIMEOUT_SECONDS;
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiRequestMapper.mapXTweetsRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ timeout: 120 })
+      );
+    });
+
+    test('passes mapped payload to dataApiClient.query', async () => {
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiClient.query).toHaveBeenCalledWith(sampleRequestPayload);
+    });
+
+    test('passes dataQueryResponse to dataApiResponseMapper.mapXTweetsResponse', async () => {
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiResponseMapper.mapXTweetsResponse).toHaveBeenCalledWith(
+        sampleDataQueryResponse
+      );
+    });
+
+    test('returns tweets from dataApiResponseMapper', async () => {
+      dataApiResponseMapper.mapXTweetsResponse.mockReturnValue([validSubnet111Tweet]);
+
+      const result = await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(result).toEqual([validSubnet111Tweet]);
+    });
+
+    test('returns empty array when mapper returns empty', async () => {
+      const result = await fetchTweets({ keyword: 'bitcoin' });
+      expect(result).toEqual([]);
+    });
+
+    test('throws when DATA_API_SERVICE_BASE_URL is not set', async () => {
+      delete process.env.DATA_API_SERVICE_BASE_URL;
+
+      await expect(fetchTweets({ keyword: 'bitcoin' })).rejects.toThrow(
+        'DATA_API_SERVICE_BASE_URL not configured'
+      );
+    });
+
+    test('throws when neither DATA_API_SERVICE_TWEET_LIMIT nor GRAVITY_TWEET_LIMIT is set', async () => {
+      delete process.env.DATA_API_SERVICE_TWEET_LIMIT;
+      delete process.env.GRAVITY_TWEET_LIMIT;
+
+      await expect(fetchTweets({ keyword: 'bitcoin' })).rejects.toThrow(
+        'Tweet count not configured. Set DATA_API_SERVICE_TWEET_LIMIT in node/.env'
+      );
+    });
+
+    test('uses DATA_API_SERVICE_TWEET_LIMIT when set', async () => {
+      process.env.DATA_API_SERVICE_TWEET_LIMIT = '50';
+      delete process.env.GRAVITY_TWEET_LIMIT;
+      dataApiResponseMapper.mapXTweetsResponse.mockReturnValue([validSubnet111Tweet]);
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiRequestMapper.mapXTweetsRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ count: 50 })
+      );
+    });
+
+    test('falls back to GRAVITY_TWEET_LIMIT when DATA_API_SERVICE_TWEET_LIMIT is not set', async () => {
+      delete process.env.DATA_API_SERVICE_TWEET_LIMIT;
+      process.env.GRAVITY_TWEET_LIMIT = '25';
+      dataApiResponseMapper.mapXTweetsResponse.mockReturnValue([validSubnet111Tweet]);
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(dataApiRequestMapper.mapXTweetsRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ count: 25 })
+      );
+    });
+
+    test('logs fetch start and success messages', async () => {
+      process.env.DATA_API_SERVICE_TWEET_LIMIT = '9999999';
+      dataApiResponseMapper.mapXTweetsResponse.mockReturnValue([validSubnet111Tweet]);
+
+      await fetchTweets({ keyword: 'bitcoin' });
+
+      expect(logger.info).toHaveBeenCalledWith(
+        '[Miner] Fetching tweets via data-api-service - Keyword: bitcoin, Count: 9999999'
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        '[Miner] Successfully fetched 1 tweets from data-api-service'
+      );
+    });
+
+    test('logs error and re-throws when dataApiClient.query rejects', async () => {
+      dataApiClient.query.mockRejectedValue(new Error('connection refused'));
+
+      await expect(fetchTweets({ keyword: 'bitcoin' })).rejects.toThrow(
+        'connection refused'
+      );
+
+      expect(logger.error).toHaveBeenCalledWith(
+        '[Miner] Error fetching tweets:',
+        expect.any(Error)
+      );
+    });
+
+    test('logs error and re-throws when response mapper throws (e.g. timed_out)', async () => {
+      dataApiResponseMapper.mapXTweetsResponse.mockImplementation(() => {
+        throw new Error('data-api-service request timed out');
+      });
+
+      await expect(fetchTweets({ keyword: 'bitcoin' })).rejects.toThrow(
+        'data-api-service request timed out'
+      );
+
+      expect(logger.error).toHaveBeenCalledWith(
+        '[Miner] Error fetching tweets:',
+        expect.any(Error)
+      );
+    });
+
+    test('logs error and re-throws when response mapper throws (success:false)', async () => {
+      dataApiResponseMapper.mapXTweetsResponse.mockImplementation(() => {
+        throw new Error('data-api-service returned non-success: Rate limit exceeded');
+      });
+
+      await expect(fetchTweets({ keyword: 'bitcoin' })).rejects.toThrow(
+        'data-api-service returned non-success: Rate limit exceeded'
+      );
+
+      expect(logger.error).toHaveBeenCalledWith(
+        '[Miner] Error fetching tweets:',
+        expect.any(Error)
+      );
+    });
+
+    describe('validator-facing format preservation', () => {
+      test('output tweet has all required validator fields', async () => {
+        dataApiResponseMapper.mapXTweetsResponse.mockReturnValue([validSubnet111Tweet]);
+
+        const result = await fetchTweets({ keyword: 'bitcoin' });
+        const tweet = result[0];
+
+        expect(tweet).toHaveProperty('tweetId');
+        expect(tweet).toHaveProperty('username');
+        expect(tweet).toHaveProperty('text');
+        expect(tweet).toHaveProperty('createdAt');
+        expect(tweet).toHaveProperty('tweetUrl');
+        expect(tweet).toHaveProperty('hashtags');
+        expect(tweet).toHaveProperty('userId');
+        expect(tweet).toHaveProperty('displayName');
+        expect(tweet).toHaveProperty('followersCount');
+        expect(tweet).toHaveProperty('followingCount');
+        expect(tweet).toHaveProperty('verified');
+      });
     });
   });
 });

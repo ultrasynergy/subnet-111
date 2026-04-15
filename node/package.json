@@ -7,6 +7,7 @@
   "imports": {
     "#modules/*": "./modules/*",
     "#routes/*": "./routes/*",
+    "#services/*": "./services/*",
     "#utils/*": "./utils/*",
     "#config": "./config.js"
   },
@@ -61,6 +62,7 @@
     "collectCoverageFrom": [
       "modules/**/*.js",
       "routes/**/*.js",
+      "services/**/*.js",
       "utils/**/*.js",
       "!node_modules/**",
       "!coverage/**",
@@ -73,6 +75,7 @@
     "moduleNameMapper": {
       "^#modules/(.*)$": "<rootDir>/modules/$1",
       "^#routes/(.*)$": "<rootDir>/routes/$1",
+      "^#services/(.*)$": "<rootDir>/services/$1",
       "^#utils/(.*)$": "<rootDir>/utils/$1",
       "^#config$": "<rootDir>/config.js"
     }

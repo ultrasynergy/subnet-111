@@ -46,156 +46,51 @@
  * ─────────────────────────────────────────────────────────────────────────
  */
 
-/**
- * Parse the raw_ref JSON string from item.extra and extract a normalised
- * author object. Returns an empty object if raw_ref is absent or malformed.
- *
- * raw_ref structure (Twitter API v2 GraphQL shape):
- *   {
- *     core: { user_results: { result: {
- *       is_blue_verified: boolean,
- *       verification: { verified: boolean },
- *       legacy: {
- *         screen_name, followers_count, friends_count,
- *         description, user_id_str, ...
- *       }
- *     }}},
- *     legacy: { user_id_str: "NUMERIC_ID", ... }
- *   }
- *
- * @param {Object} extra - item.extra from data-api-service
- * @returns {Object} Normalised author fields (may be partially populated)
- */
-const parseAuthorFromExtra = (extra) => {
-  if (!extra) return {};
-
-  let rawRef = null;
-  try {
-    rawRef = typeof extra.raw_ref === 'string'
-      ? JSON.parse(extra.raw_ref)
-      : extra.raw_ref;
-  } catch {
-    // raw_ref absent or malformed — fall back to extra top-level fields only
-  }
-
-  const userResult = rawRef?.core?.user_results?.result;
-  const userLegacy = userResult?.legacy;
-
-  // Numeric user ID is available from the tweet-level legacy.user_id_str
-  const tweetLegacy = rawRef?.legacy;
-  const userId = tweetLegacy?.user_id_str ?? userLegacy?.id_str ?? null;
-
-  const followersCount = typeof userLegacy?.followers_count === 'number'
-    ? userLegacy.followers_count
-    : null;
-
-  const followingCount = typeof userLegacy?.friends_count === 'number'
-    ? userLegacy.friends_count
-    : null;
-
-  // Verified: blue-check or legacy verified flag
-  const verified =
-    userResult?.is_blue_verified === true ||
-    userResult?.verification?.verified === true
-      ? true
-      : false;
-
-  const description = userLegacy?.description ?? null;
-
-  return {
-    username:       extra.author_username   ?? null,
-    display_name:   extra.author_display_name ?? extra.author_username ?? null,
-    id:             userId,
-    followers_count: followersCount,
-    following_count: followingCount,
-    verified,
-    description,
-  };
-};
-
-/**
- * Resolve the author object regardless of whether item.author is a string
- * (username) or a full object.
- *
- * @param {string|Object} author - item.author from data-api-service
- * @param {Object}        extra  - item.extra from data-api-service
- * @returns {Object} Normalised author with the same field names as the
- *                   object-shape variant.
- */
-const resolveAuthor = (author, extra) => {
-  if (author && typeof author === 'object') {
-    return author;
-  }
-
-  // String shape — extract details from extra / raw_ref
-  const fromExtra = parseAuthorFromExtra(extra);
-
-  return {
-    username:        fromExtra.username       ?? (typeof author === 'string' ? author : null),
-    display_name:    fromExtra.display_name   ?? (typeof author === 'string' ? author : null),
-    id:              fromExtra.id,
-    followers_count: fromExtra.followers_count,
-    following_count: fromExtra.following_count,
-    verified:        fromExtra.verified ?? false,
-    description:     fromExtra.description,
-  };
-};
-
-/**
- * Maps a single data-api-service x_posts data item to the subnet-111 tweet shape.
- * Returns undefined when any required field is absent or has the wrong type
- * (same filter semantics as parseGravityResponse on the Gravity path).
- *
- * @param {Object} item - A single element from DataQueryResponse.data
- * @returns {Object|undefined} Subnet-111 tweet object, or undefined if item is invalid
- */
 const mapItem = (item) => {
-  if (
-    !item?.id ||
-    !item?.text ||
-    !item?.created_at ||
-    !item?.url
-  ) {
-    return;
-  }
+  const raw = item.raw || {};
+  const user = raw.core?.user_results?.result || {};
+  const userLegacy = user.legacy || {};
+  const tweetLegacy = raw.legacy || {};
 
-  const author = resolveAuthor(item.author, item.extra);
+  const noteText =
+    raw.note_tweet?.note_tweet_results?.result?.text;
 
-  if (
-    !author.username ||
-    !author.id ||
-    !author.display_name ||
-    typeof author.followers_count !== 'number' ||
-    typeof author.following_count !== 'number' ||
-    typeof author.verified !== 'boolean'
-  ) {
-    return;
-  }
+  return {
+    tweetId: item.tweet_id || raw.rest_id || tweetLegacy.id_str,
+    username: item.user?.screen_name || user.core?.screen_name,
+    text: noteText || item.text || tweetLegacy.full_text,
+    createdAt: item.timestamp || tweetLegacy.created_at,
+    tweetUrl: item.tweet_url,
 
-  const hashtags =
-    (Array.isArray(item.extra?.hashtags) ? item.extra.hashtags : null) ??
-    item.hashtags ??
-    [];
+    hashtags:
+      tweetLegacy.entities?.hashtags?.map((h) => h.text) || [],
 
-  const tweet = {
-    tweetId:        item.id,
-    username:       author.username,
-    text:           item.text,
-    createdAt:      item.created_at,
-    tweetUrl:       item.url,
-    hashtags,
-    userId:         author.id,
-    displayName:    author.display_name,
-    followersCount: author.followers_count,
-    followingCount: author.following_count,
-    verified:       author.verified,
+    userId: user.rest_id || tweetLegacy.user_id_str,
+    displayName: item.user?.name || user.core?.name,
+
+    followersCount: userLegacy.followers_count,
+    followingCount: userLegacy.friends_count,
+
+    verified:
+      user.verification?.verified ??
+      user.is_blue_verified ??
+      false,
+
+    userDescription:
+      userLegacy.description ||
+      user.profile_bio?.description ||
+      undefined,
+
+    replies: item.comments ?? tweetLegacy.reply_count,
+    likes: item.likes ?? tweetLegacy.favorite_count,
+    retweets: item.retweets ?? tweetLegacy.retweet_count,
+    quoteCount: tweetLegacy.quote_count,
+    views: raw.views?.count ? Number(raw.views.count) : undefined,
+
+    mediaImages: item.media?.image_links || [],
+    source: raw.source,
+    language: tweetLegacy.lang,
   };
-
-  if (author.description !== null && author.description !== undefined) {
-    tweet.userDescription = author.description;
-  }
-
-  return tweet;
 };
 
 /**
@@ -237,4 +132,4 @@ const mapXTweetsResponse = (dataQueryResponse) => {
   return tweets;
 };
 
-export default { mapXTweetsResponse, mapItem, resolveAuthor, parseAuthorFromExtra };
+export default { mapXTweetsResponse, mapItem };

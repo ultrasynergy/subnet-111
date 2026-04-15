@@ -99,7 +99,12 @@ export default {
 
       // Gravity API configuration
       GRAVITY_API_URL: 'https://constellation.api.cloud.macrocosmos.ai/sn13.v1.Sn13Service/OnDemandData',
-      GRAVITY_KEYWORD_MODE: 'any'
+      GRAVITY_KEYWORD_MODE: 'any',
+
+      // data-api-service configuration
+      DATA_API_SERVICE_BASE_URL: 'http://127.0.0.1:8080',
+      DATA_API_SERVICE_TIMEOUT_SECONDS: 120,
+      DATA_API_SERVICE_API_KEY: 'any'
     }
   },
 };
